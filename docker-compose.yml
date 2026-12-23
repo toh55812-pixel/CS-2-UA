@@ -1,0 +1,17 @@
+services:
+  bot:
+    build: .
+    container_name: cs2-ua-cor-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      LOG_DIR: /app/logs
+    volumes:
+      - ./logs:/app/logs
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
