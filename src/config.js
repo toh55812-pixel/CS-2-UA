@@ -52,6 +52,51 @@ const CUSTOM_IDS = {
   CLOSE_CANCEL: 'ticket_close_cancel',
 };
 
+/**
+ * Тимчасові голосові канали (Join-to-Create).
+ * Коли користувач заходить у канал «Создать ...», бот створює приватний/командний войс
+ * у відповідній категорії та автоматично переносить туди користувача.
+ * Після виходу всіх учасників канал видаляється.
+ */
+const VOICE_CREATORS = [
+  {
+    id: 'faceit',
+    label: 'Faceit',
+    triggerChannelId: process.env.VC_TRIGGER_FACEIT || '1584269020012617728',
+    targetCategoryId: process.env.VC_CAT_FACEIT || '1585396578733265016',
+    namePrefix: '🎮 Faceit',
+    userLimit: 5,
+  },
+  {
+    id: 'premier',
+    label: 'CS2 Premier',
+    triggerChannelId: process.env.VC_TRIGGER_PREMIER || '1584268903645978685',
+    targetCategoryId: process.env.VC_CAT_PREMIER || '1585396730936041573',
+    namePrefix: '🏆 Premier',
+    userLimit: 5,
+  },
+  {
+    id: 'mm',
+    label: 'MM',
+    triggerChannelId: process.env.VC_TRIGGER_MM || '1584268965319020574',
+    targetCategoryId: process.env.VC_CAT_MM || '1585396801282768986',
+    namePrefix: '🎯 MM',
+    userLimit: 5,
+  },
+  {
+    id: 'wingman',
+    label: 'Напарники',
+    triggerChannelId: process.env.VC_TRIGGER_WINGMAN || '1584269152066207874',
+    targetCategoryId: process.env.VC_CAT_WINGMAN || '1585396870203707632',
+    namePrefix: '👥 Напарники',
+    userLimit: 2,
+  },
+];
+
+function findVoiceCreatorByTrigger(channelId) {
+  return VOICE_CREATORS.find((vc) => vc.triggerChannelId === channelId) || null;
+}
+
 function findCategoryById(id) {
   return SUPPORT_CATEGORIES.find((cat) => cat.id === id) || null;
 }
@@ -60,5 +105,7 @@ module.exports = {
   CLEAR_OPTION,
   SUPPORT_CATEGORIES,
   CUSTOM_IDS,
+  VOICE_CREATORS,
   findCategoryById,
+  findVoiceCreatorByTrigger,
 };

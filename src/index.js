@@ -15,6 +15,10 @@ const {
   buildTicketWelcome,
   buildCloseConfirmRow,
 } = require('./panels');
+const {
+  cleanupOrphanTempChannels,
+  handleVoiceStateUpdate,
+} = require('./voice');
 const logger = require('./logger');
 
 const token = process.env.DISCORD_TOKEN;
@@ -30,7 +34,7 @@ if (!token || token.includes('ВСТАВТЕ_')) {
 }
 
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds],
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
 });
 
 function parseTicketTopic(topic) {
@@ -259,8 +263,15 @@ async function handleCloseConfirm(interaction) {
   }, 5000);
 }
 
-client.once(Events.ClientReady, (readyClient) => {
+client.once(Events.ClientReady, async (readyClient) => {
   logger.info(`✅ Бот успішно запущений як ${readyClient.user.tag} | лог-файл: ${logger.LOG_FILE}`);
+  await cleanupOrphanTempChannels(readyClient);
+});
+
+client.on(Events.VoiceStateUpdate, (oldState, newState) => {
+  handleVoiceStateUpdate(oldState, newState).catch((error) => {
+    logger.error('Помилка обробки голосової події', error);
+  });
 });
 
 client.on(Events.Warn, (warning) => logger.warn('Discord client warning', warning));
