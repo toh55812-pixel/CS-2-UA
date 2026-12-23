@@ -15,13 +15,14 @@ const {
   buildTicketWelcome,
   buildCloseConfirmRow,
 } = require('./panels');
+const logger = require('./logger');
 
 const token = process.env.DISCORD_TOKEN;
 const ticketCategoryId = process.env.TICKET_CATEGORY_ID || null;
 const supportRoleId = process.env.SUPPORT_ROLE_ID || null;
 
 if (!token || token.includes('ВСТАВТЕ_')) {
-  console.error(
+  logger.error(
     'Помилка: не вказано DISCORD_TOKEN у файлі .env. ' +
       'Скопіюйте .env.example у .env і додайте НОВИЙ токен бота.'
   );
@@ -68,12 +69,15 @@ async function handleSetupSupport(interaction) {
 
   try {
     await targetChannel.send(buildSupportPanel());
+    logger.info(
+      `Панель підтримки відправлено у #${targetChannel.name} (${targetChannel.id}) користувачем ${interaction.user.tag} (${interaction.user.id})`
+    );
     return interaction.reply({
       content: `✅ Панель підтримки успішно відправлено у ${targetChannel}.`,
       flags: MessageFlags.Ephemeral,
     });
   } catch (error) {
-    console.error('Не вдалося відправити панель підтримки:', error);
+    logger.error('Не вдалося відправити панель підтримки', error);
     return interaction.reply({
       content: '❌ Не вдалося надіслати панель. Перевірте права бота на надсилання повідомлень у цьому каналі.',
       flags: MessageFlags.Ephemeral,
@@ -169,8 +173,8 @@ async function handleOpenTicket(interaction, categoryId) {
     if (parent && parent.type === ChannelType.GuildCategory) {
       channelOptions.parent = parent.id;
     } else {
-      console.warn(
-        `Попередження: TICKET_CATEGORY_ID (${ticketCategoryId}) не знайдено або це не категорія. Канал буде створено без категорії.`
+      logger.warn(
+        `TICKET_CATEGORY_ID (${ticketCategoryId}) не знайдено або це не категорія. Канал буде створено без категорії.`
       );
     }
   }
@@ -178,12 +182,15 @@ async function handleOpenTicket(interaction, categoryId) {
   try {
     const ticketChannel = await guild.channels.create(channelOptions);
     await ticketChannel.send(buildTicketWelcome(category, interaction.user, supportRoleId));
+    logger.info(
+      `Створено тікет #${ticketChannel.name} (${ticketChannel.id}) | категорія=${category.id} | автор=${interaction.user.tag} (${interaction.user.id})`
+    );
 
     return interaction.editReply({
       content: `${category.emoji} Створено тікет **${category.label}**: ${ticketChannel}`,
     });
   } catch (error) {
-    console.error('Не вдалося створити канал тікета:', error);
+    logger.error('Не вдалося створити канал тікета', error);
     return interaction.editReply({
       content:
         '❌ Не вдалося створити канал тікета. Перевірте, що бот має право **Керувати каналами (Manage Channels)**.',
@@ -236,21 +243,28 @@ async function handleCloseConfirm(interaction) {
   });
 
   await channel.send(`🔒 Тікет закрито користувачем ${interaction.user}. Канал видалиться через 5 секунд.`);
+  logger.info(
+    `Закрито тікет #${channel.name} (${channel.id}) | закрив=${interaction.user.tag} (${interaction.user.id})`
+  );
 
   setTimeout(async () => {
     try {
       await channel.delete(`Тікет закрито: ${interaction.user.tag}`);
+      logger.info(`Видалено канал тікета #${channel.name} (${channel.id})`);
     } catch (error) {
       if (error.code !== 10003) {
-        console.error('Помилка під час видалення каналу тікета:', error);
+        logger.error('Помилка під час видалення каналу тікета', error);
       }
     }
   }, 5000);
 }
 
 client.once(Events.ClientReady, (readyClient) => {
-  console.log(`✅ Бот успішно запущений як ${readyClient.user.tag}`);
+  logger.info(`✅ Бот успішно запущений як ${readyClient.user.tag} | лог-файл: ${logger.LOG_FILE}`);
 });
+
+client.on(Events.Warn, (warning) => logger.warn('Discord client warning', warning));
+client.on(Events.Error, (error) => logger.error('Discord client error', error));
 
 client.on(Events.InteractionCreate, async (interaction) => {
   try {
@@ -301,7 +315,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
     }
   } catch (error) {
-    console.error('Помилка обробки взаємодії:', error);
+    logger.error('Помилка обробки взаємодії', error);
     const replyPayload = {
       content: '❌ Сталася внутрішня помилка. Спробуйте ще раз.',
       flags: MessageFlags.Ephemeral,
@@ -313,6 +327,24 @@ client.on(Events.InteractionCreate, async (interaction) => {
       await interaction.reply(replyPayload).catch(() => {});
     }
   }
+});
+
+async function shutdown(signal) {
+  logger.info(`Отримано сигнал ${signal}. Коректна зупинка бота...`);
+  try {
+    await client.destroy();
+  } catch (error) {
+    logger.error('Помилка під час зупинки клієнта Discord', error);
+  }
+  process.exit(0);
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('unhandledRejection', (reason) => logger.error('Unhandled Promise Rejection', reason));
+process.on('uncaughtException', (error) => {
+  logger.error('Uncaught Exception', error);
+  process.exit(1);
 });
 
 client.login(token);

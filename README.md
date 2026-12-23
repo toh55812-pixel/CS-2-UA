@@ -59,3 +59,34 @@ Discord-бот підтримки на **Node.js (discord.js v14)** з пане�
    EMOJI_SHOP=<:shop:123456789012345678>
    ```
 4. Перезапустіть бота та знову виконайте `/setup-support`.
+
+## Запуск у Docker та логи
+
+Проєкт містить `Dockerfile`, `.dockerignore` та `docker-compose.yml` із налаштованою ротацією Docker-логів (`10m × 5 файлів`) і збереженням файлу логів у папку `./logs/bot.log`.
+
+### Збірка та запуск
+```powershell
+docker compose up -d --build
+```
+
+### Перегляд логів Docker у реальному часі
+```powershell
+docker compose logs -f bot
+```
+
+### Перегляд файлу логів на комп'ютері
+```powershell
+Get-Content .\logs\bot.log -Wait
+```
+
+### Зупинка контейнера
+```powershell
+docker compose down
+```
+
+### Перевірка логів вручну
+Усі ключові події бота записуються одночасно в stdout/stderr (для `docker logs`) та у файл `logs/bot.log`:
+- запуск і зупинка бота (`SIGINT` / `SIGTERM`);
+- відправлення панелі підтримки (`/setup-support`);
+- створення, закриття та видалення тікетів;
+- попередження та помилки Discord API / необроблені винятки.
