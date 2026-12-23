@@ -1,0 +1,17 @@
+{
+  "name": "cs2-ua-cor-support-bot",
+  "version": "1.0.0",
+  "description": "Discord support ticket bot for CS2 UA COR (Технічна допомога, Партнерство, Магазин)",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "deploy": "node src/deploy-commands.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "discord.js": "^14.18.0",
+    "dotenv": "^16.4.7"
+  }
+}
