@@ -1,12 +1,12 @@
 const fs = require('fs');
 const path = require('path');
-const { ChannelType, PermissionFlagsBits } = require('discord.js');
+const { ChannelType, EmbedBuilder, PermissionFlagsBits } = require('discord.js');
 const { findVoiceCreatorByTrigger } = require('./config');
 const logger = require('./logger');
 
 const STATE_FILE = path.join(logger.LOG_DIR, 'temp-voice.json');
 
-// Map<channelId, { ownerId, creatorId, label, guildId }>
+// Map<voiceChannelId, { ownerId, creatorId, label, guildId, textChannelId }>
 const tempChannels = new Map();
 const creatingUsers = new Set();
 
@@ -48,22 +48,83 @@ function buildVoiceChannelName(prefix, displayName) {
   return `${prefix} | ${cleanName}`;
 }
 
+function buildTextChannelName(creatorId, displayName, userId) {
+  const slug = (displayName || '')
+    .toLowerCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^a-z0-9а-яіїєґ_-]/gi, '')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 18);
+  const suffix = slug || userId.slice(-6);
+  return `💬-${creatorId}-${suffix}`;
+}
+
+async function deleteChannelSafely(channel, reason) {
+  if (!channel) return;
+  try {
+    await channel.delete(reason);
+    logger.info(`Видалено тимчасовий канал #${channel.name} (${channel.id})`);
+  } catch (error) {
+    if (error.code !== 10003) {
+      logger.error(`Не вдалося видалити канал ${channel.id}`, error);
+    }
+  }
+}
+
+async function deleteTempRoom(voiceChannel, metaOverride) {
+  if (!voiceChannel) return;
+  const meta = metaOverride || tempChannels.get(voiceChannel.id);
+  tempChannels.delete(voiceChannel.id);
+  saveTempChannels();
+
+  const reason = `Тимчасова кімната (${meta?.label || 'voice'}) спорожніла`;
+  await deleteChannelSafely(voiceChannel, reason);
+
+  if (meta?.textChannelId) {
+    const guild = voiceChannel.guild;
+    const textChannel =
+      guild.channels.cache.get(meta.textChannelId) ||
+      (await guild.channels.fetch(meta.textChannelId).catch(() => null));
+    await deleteChannelSafely(textChannel, reason);
+  }
+}
+
 async function deleteTempChannelIfEmpty(channel) {
   if (!channel) return;
   if (!tempChannels.has(channel.id)) return;
   if (channel.members.size > 0) return;
 
-  const meta = tempChannels.get(channel.id);
-  tempChannels.delete(channel.id);
-  saveTempChannels();
+  await deleteTempRoom(channel);
+}
+
+async function syncChatAccess(voiceChannel, member, allow) {
+  if (!voiceChannel || !member || member.user.bot) return;
+  const meta = tempChannels.get(voiceChannel.id);
+  if (!meta?.textChannelId) return;
+
+  // Власник кімнати завжди зберігає доступ до свого чату
+  if (!allow && member.id === meta.ownerId) return;
 
   try {
-    await channel.delete(`Тимчасовий войс (${meta?.label || 'voice'}) спорожнів`);
-    logger.info(`Видалено порожній войс-канал #${channel.name} (${channel.id})`);
-  } catch (error) {
-    if (error.code !== 10003) {
-      logger.error(`Не вдалося видалити войс-канал ${channel.id}`, error);
+    const textChannel =
+      voiceChannel.guild.channels.cache.get(meta.textChannelId) ||
+      (await voiceChannel.guild.channels.fetch(meta.textChannelId).catch(() => null));
+    if (!textChannel) return;
+
+    if (allow) {
+      await textChannel.permissionOverwrites.edit(member.id, {
+        ViewChannel: true,
+        SendMessages: true,
+        ReadMessageHistory: true,
+        AttachFiles: true,
+        EmbedLinks: true,
+      });
+    } else {
+      await textChannel.permissionOverwrites.delete(member.id).catch(() => {});
     }
+  } catch (error) {
+    logger.warn(`Не вдалося оновити доступ до чату ${meta.textChannelId} для ${member.user.tag}`, error);
   }
 }
 
@@ -76,15 +137,17 @@ async function cleanupOrphanTempChannels(client) {
     try {
       const channel = await client.channels.fetch(channelId).catch(() => null);
       if (!channel) {
+        if (meta?.textChannelId) {
+          const orphanText = await client.channels.fetch(meta.textChannelId).catch(() => null);
+          await deleteChannelSafely(orphanText, 'Очищення чату без войс-каналу');
+        }
         tempChannels.delete(channelId);
         changed = true;
         continue;
       }
       if (channel.type === ChannelType.GuildVoice && channel.members.size === 0) {
-        await channel.delete(`Очищення порожнього войс-каналу (${meta?.label || 'voice'})`);
-        tempChannels.delete(channelId);
+        await deleteTempRoom(channel, meta);
         changed = true;
-        logger.info(`Очищено порожній войс-канал після запуску: #${channel.name} (${channelId})`);
       }
     } catch (error) {
       if (error.code === 10003) {
@@ -109,13 +172,17 @@ async function handleVoiceCreate(newState, creator) {
   creatingUsers.add(lockKey);
 
   let createdChannel = null;
+  let createdTextChannel = null;
 
   try {
     const parent =
       guild.channels.cache.get(creator.targetCategoryId) ||
       (await guild.channels.fetch(creator.targetCategoryId).catch(() => null));
 
-    const permissionOverwrites = [
+    const botId = guild.members.me?.id || guild.client.user.id;
+    const displayName = member.displayName || member.user.username;
+
+    const voicePermissionOverwrites = [
       {
         id: member.id,
         allow: [
@@ -128,7 +195,7 @@ async function handleVoiceCreate(newState, creator) {
         ],
       },
       {
-        id: guild.members.me?.id || guild.client.user.id,
+        id: botId,
         allow: [
           PermissionFlagsBits.ViewChannel,
           PermissionFlagsBits.Connect,
@@ -138,40 +205,105 @@ async function handleVoiceCreate(newState, creator) {
       },
     ];
 
-    const channelOptions = {
-      name: buildVoiceChannelName(creator.namePrefix, member.displayName || member.user.username),
+    const voiceOptions = {
+      name: buildVoiceChannelName(creator.namePrefix, displayName),
       type: ChannelType.GuildVoice,
       userLimit: creator.userLimit,
-      permissionOverwrites,
+      permissionOverwrites: voicePermissionOverwrites,
       reason: `Тимчасовий войс (${creator.label}) для ${member.user.tag}`,
     };
 
+    const textPermissionOverwrites = [
+      {
+        id: guild.roles.everyone.id,
+        deny: [PermissionFlagsBits.ViewChannel],
+      },
+      {
+        id: member.id,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.AttachFiles,
+          PermissionFlagsBits.EmbedLinks,
+          PermissionFlagsBits.ManageMessages,
+        ],
+      },
+      {
+        id: botId,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.AttachFiles,
+          PermissionFlagsBits.EmbedLinks,
+          PermissionFlagsBits.ManageChannels,
+          PermissionFlagsBits.ManageMessages,
+        ],
+      },
+    ];
+
+    const textOptions = {
+      name: buildTextChannelName(creator.id, displayName, member.id),
+      type: ChannelType.GuildText,
+      topic: `Чат кімнати ${creator.label} | власник: ${member.user.tag}`,
+      permissionOverwrites: textPermissionOverwrites,
+      reason: `Чат для тимчасового войсу (${creator.label}) — ${member.user.tag}`,
+    };
+
     if (parent && parent.type === ChannelType.GuildCategory) {
-      channelOptions.parent = parent.id;
+      voiceOptions.parent = parent.id;
+      textOptions.parent = parent.id;
     } else {
       logger.warn(
-        `Категорію ${creator.label} (${creator.targetCategoryId}) не знайдено. Канал буде створено без категорії.`
+        `Категорію ${creator.label} (${creator.targetCategoryId}) не знайдено. Канали буде створено без категорії.`
       );
     }
 
-    createdChannel = await guild.channels.create(channelOptions);
+    createdChannel = await guild.channels.create(voiceOptions);
+    createdTextChannel = await guild.channels.create(textOptions);
 
     tempChannels.set(createdChannel.id, {
       ownerId: member.id,
       creatorId: creator.id,
       label: creator.label,
       guildId: guild.id,
+      textChannelId: createdTextChannel.id,
     });
     saveTempChannels();
 
     logger.info(
-      `Створено войс #${createdChannel.name} (${createdChannel.id}) | категорія=${creator.label} | власник=${member.user.tag} (${member.id})`
+      `Створено кімнату: войс=#${createdChannel.name} (${createdChannel.id}), чат=#${createdTextChannel.name} (${createdTextChannel.id}) | категорія=${creator.label} | власник=${member.user.tag} (${member.id})`
     );
+
+    const welcomeEmbed = new EmbedBuilder()
+      .setColor(0x5865f2)
+      .setTitle(`💬 Чат кімнати • ${creator.label}`)
+      .setDescription(
+        [
+          `Вітаємо, ${member}!`,
+          '',
+          `Голосовий канал: ${createdChannel}`,
+          `Ліміт гравців: **${creator.userLimit}**`,
+          '',
+          'Усі, хто зайде у ваш войс, автоматично отримають доступ до цього чату.',
+          'Коли всі вийдуть із голосового каналу — кімната та чат видаляться автоматично.',
+        ].join('\n')
+      )
+      .setTimestamp();
+
+    await createdTextChannel.send({
+      content: `${member}`,
+      embeds: [welcomeEmbed],
+      allowedMentions: { users: [member.id] },
+    }).catch((err) => {
+      logger.warn(`Не вдалося надіслати вітальне повідомлення у #${createdTextChannel.name}`, err);
+    });
 
     // Перевіряємо, чи користувач ще у голосовому каналі, перш ніж переносити
     const freshVoiceState = member.voice;
     if (!freshVoiceState || !freshVoiceState.channelId) {
-      await deleteTempChannelIfEmpty(createdChannel);
+      await deleteTempRoom(createdChannel);
       return;
     }
 
@@ -183,7 +315,10 @@ async function handleVoiceCreate(newState, creator) {
     if (createdChannel) {
       tempChannels.delete(createdChannel.id);
       saveTempChannels();
-      await createdChannel.delete('Помилка переміщення користувача').catch(() => {});
+      await deleteChannelSafely(createdChannel, 'Помилка переміщення користувача');
+    }
+    if (createdTextChannel) {
+      await deleteChannelSafely(createdTextChannel, 'Помилка створення кімнати');
     }
   } finally {
     creatingUsers.delete(lockKey);
@@ -191,16 +326,31 @@ async function handleVoiceCreate(newState, creator) {
 }
 
 async function handleVoiceStateUpdate(oldState, newState) {
-  // 1. Якщо користувач вийшов із тимчасового войс-каналу — перевіряємо, чи він спорожнів
-  if (oldState.channelId && oldState.channelId !== newState.channelId) {
-    await deleteTempChannelIfEmpty(oldState.channel);
+  const movedChannel = oldState.channelId !== newState.channelId;
+  if (!movedChannel) return;
+
+  // 1. Вихід зі старого тимчасового войсу: прибираємо доступ до чату або видаляємо кімнату, якщо порожня
+  if (oldState.channelId && tempChannels.has(oldState.channelId)) {
+    const oldChannel = oldState.channel;
+    if (oldChannel && oldChannel.members.size === 0) {
+      await deleteTempChannelIfEmpty(oldChannel);
+    } else {
+      await syncChatAccess(oldChannel, oldState.member, false);
+    }
   }
 
-  // 2. Якщо користувач зайшов у один із каналів «Создать ...» — створюємо войс у потрібній категорії
-  if (newState.channelId && newState.channelId !== oldState.channelId) {
+  // 2. Вхід у новий канал
+  if (newState.channelId) {
+    // 2a. Якщо це канал «Создать ...» — створюємо войс + чат у потрібній категорії
     const creator = findVoiceCreatorByTrigger(newState.channelId);
     if (creator) {
       await handleVoiceCreate(newState, creator);
+      return;
+    }
+
+    // 2b. Якщо це існуюча тимчасова кімната — відкриваємо учаснику доступ до її чату
+    if (tempChannels.has(newState.channelId)) {
+      await syncChatAccess(newState.channel, newState.member, true);
     }
   }
 }
